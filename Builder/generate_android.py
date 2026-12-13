@@ -1,0 +1,30 @@
+import json,re,sys
+from pathlib import Path
+cfg=json.loads(Path(sys.argv[1]).read_text()); out=Path(sys.argv[2]); a=cfg["app"]; opts=cfg.get("android",{}); features=set(cfg.get("features",[]))
+pkg=a["package_id"]
+if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",pkg): raise SystemExit("Bad package ID")
+parts=pkg.split("."); src=out/"app/src/main/java"/Path(*parts); src.mkdir(parents=True,exist_ok=True); (out/"app/src/main/res/values").mkdir(parents=True,exist_ok=True)
+orient={"portrait":"portrait","landscape":"landscape"}.get(opts.get("orientation"),"unspecified")
+bg={"dark":"#111111","light":"#ffffff","system":"#202124"}.get(opts.get("theme"),"#202124")
+url=json.dumps(a["start_url"]); label=json.dumps(a["name"])
+(out/"app/src/main/AndroidManifest.xml").write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION"/><application android:label={label} android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@style/AppTheme"><activity android:name=".MainActivity" android:exported="true" android:screenOrientation="{orient}" android:configChanges="orientation|screenSize|keyboardHidden"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>''')
+(out/"app/src/main/res/values/styles.xml").write_text(f'''<resources><style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:statusBarColor">{bg}</item><item name="android:navigationBarColor">{bg}</item></style></resources>''')
+download='''webView.setDownloadListener((url,ua,disp,mime,len)->{try{DownloadManager.Request r=new DownloadManager.Request(Uri.parse(url));r.addRequestHeader("User-Agent",ua);String c=CookieManager.getInstance().getCookie(url);if(c!=null)r.addRequestHeader("Cookie",c);String f=URLUtil.guessFileName(url,disp,mime);r.setTitle(f);r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,f);((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(r);}catch(Exception e){Toast.makeText(this,"Download failed",Toast.LENGTH_SHORT).show();}});''' if "downloads" in features else ""
+share='''@Override public boolean onCreateOptionsMenu(Menu m){m.add("Share page");m.add("Reload");return true;} @Override public boolean onOptionsItemSelected(MenuItem i){if("Share page".contentEquals(i.getTitle())){Intent s=new Intent(Intent.ACTION_SEND);s.setType("text/plain");s.putExtra(Intent.EXTRA_TEXT,webView.getUrl());startActivity(Intent.createChooser(s,"Share page"));return true;}if("Reload".contentEquals(i.getTitle())){webView.reload();return true;}return super.onOptionsItemSelected(i);}''' if "share" in features else ""
+full='''chrome=new WebChromeClient(){public void onShowCustomView(View v,CustomViewCallback cb){if(custom!=null){cb.onCustomViewHidden();return;}custom=v;callback=cb;root.addView(v,new FrameLayout.LayoutParams(-1,-1));webView.setVisibility(View.GONE);getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);}public void onHideCustomView(){if(custom==null)return;root.removeView(custom);custom=null;webView.setVisibility(View.VISIBLE);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);if(callback!=null)callback.onCustomViewHidden();callback=null;}};webView.setWebChromeClient(chrome);''' if "fullscreen" in features else "webView.setWebChromeClient(new WebChromeClient());"
+back='if(custom!=null&&chrome!=null){chrome.onHideCustomView();return;}if(webView.canGoBack()){webView.goBack();return;}' if "back_navigation" in features else ""
+java=f'''package {pkg};
+import android.app.*;import android.os.*;import android.content.*;import android.net.*;import android.view.*;import android.webkit.*;import android.widget.*;
+public class MainActivity extends Activity{{WebView webView;FrameLayout root;View custom;WebChromeClient chrome;WebChromeClient.CustomViewCallback callback;
+public void onCreate(Bundle b){{super.onCreate(b);root=new FrameLayout(this);webView=new WebView(this);root.addView(webView,new FrameLayout.LayoutParams(-1,-1));setContentView(root);webView.getSettings().setJavaScriptEnabled(true);webView.getSettings().setDomStorageEnabled(true);CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(webView,true);webView.setWebViewClient(new WebViewClient(){{public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){{String s=r.getUrl().getScheme();if("http".equals(s)||"https".equals(s))return false;try{{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}}catch(Exception e){{}}return true;}}}});{full}{download}if(b!=null)webView.restoreState(b);else webView.loadUrl({url});}}
+{share}
+public void onBackPressed(){{{back}super.onBackPressed();}}
+protected void onSaveInstanceState(Bundle b){{super.onSaveInstanceState(b);webView.saveState(b);}}
+protected void onDestroy(){{if(webView!=null){{webView.destroy();webView=null;}}super.onDestroy();}}
+}}'''
+(src/"MainActivity.java").write_text(java)
+(out/"settings.gradle").write_text("pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\\nrootProject.name='GeneratedWebsiteApp'\\ninclude(':app')\\n")
+(out/"build.gradle").write_text("plugins { id 'com.android.application' version '8.7.3' apply false }\\n")
+(out/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\\nandroid.useAndroidX=true\\n")
+(out/"app/build.gradle").write_text(f"plugins {{ id 'com.android.application' }}\\nandroid {{ namespace '{pkg}'; compileSdk 35; defaultConfig {{ applicationId '{pkg}'; minSdk 23; targetSdk 35; versionCode 1; versionName '1.0' }} }}\\n")
+print("Generated",out)
